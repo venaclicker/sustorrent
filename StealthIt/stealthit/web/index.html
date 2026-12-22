@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>StealthIt</title>
+<style>
+:root { --bg:#12141a; --panel:#1b1f29; --fg:#e6e9f0; --muted:#8b93a7; --acc:#4f8cff; --ok:#3fb96b; }
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.45 "Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+header { display:flex; align-items:center; gap:12px; padding:10px 18px; background:var(--panel); border-bottom:1px solid #2a3040; }
+header h1 { font-size:16px; margin:0; }
+#session { color:var(--muted); font-size:12px; }
+main { padding:18px; max-width:980px; margin:0 auto; }
+.addbar { display:flex; gap:8px; margin-bottom:14px; }
+.addbar input { flex:1; padding:9px 12px; border-radius:8px; border:1px solid #2a3040; background:#0e1016; color:var(--fg); }
+button { padding:9px 16px; border-radius:8px; border:0; background:var(--acc); color:#fff; cursor:pointer; }
+button:hover { filter:brightness(1.1); }
+table { width:100%; border-collapse:collapse; background:var(--panel); border-radius:10px; overflow:hidden; }
+th,td { text-align:left; padding:10px 12px; border-bottom:1px solid #252b3a; }
+th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.4px; }
+.progress { background:#0e1016; border-radius:6px; height:8px; width:140px; overflow:hidden; }
+.progress > div { height:100%; background:var(--ok); transition:width .4s; }
+.muted { color:var(--muted); }
+.actions button { padding:4px 10px; font-size:12px; margin-right:4px; background:#2a3040; }
+.error { color:#ff6b6b; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>StealthIt</h1>
+  <span id="session" class="muted">connecting...</span>
+</header>
+<main>
+  <div class="addbar">
+    <input id="uri" placeholder="magnet:... или путь к .torrent" />
+    <button onclick="addTorrent()">Добавить</button>
+  </div>
+  <div id="err" class="error"></div>
+  <table>
+    <thead><tr><th>Название</th><th>Прогресс</th><th>Скорость</th><th>Пиры</th><th>Статус</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="muted">Пусто. Добавьте магнит или .torrent.</td></tr></tbody>
+  </table>
+</main>
+<script>
+const fmtSpeed = v => v > 0 ? (v/1024).toFixed(1) + ' KB/s' : '-';
+const fmtSize = v => v > 1073741824 ? (v/1073741824).toFixed(2)+' GB' : v > 1048576 ? (v/1048576).toFixed(1)+' MB' : (v/1024).toFixed(0)+' KB';
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/status');
+    const data = await r.json();
+    const s = data.session || {};
+    document.getElementById('session').textContent =
+      `DHT: ${s.dht_nodes||0} узлов · порт ${s.listen_port||'?'}`;
+    const rows = data.torrents || [];
+    const tb = document.getElementById('rows');
+    if (!rows.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="muted">Пусто. Добавьте магнит или .torrent.</td></tr>';
+      return;
+    }
+    tb.innerHTML = rows.map(t => {
+      const pct = Math.round((t.progress||0)*100);
+      const st = t.paused ? 'пауза' : (t.state||'?');
+      const err = t.error ? `<div class="error">${t.error}</div>` : '';
+      return `<tr>
+        <td>${esc(t.name)}<div class="muted" style="font-size:11px">${fmtSize(t.total_wanted||0)}</div>${err}</td>
+        <td><div class="progress"><div style="width:${pct}%"></div></div><span class="muted">${pct}%</span></td>
+        <td>↓ ${fmtSpeed(t.download_rate)}<br>↑ ${fmtSpeed(t.upload_rate)}</td>
+        <td>${t.num_peers||0} / ${t.num_seeds||0}</td>
+        <td>${st}</td>
+        <td class="actions">
+          <button onclick="act('pause','${t.info_hash}')">Пауза</button>
+          <button onclick="act('resume','${t.info_hash}')">Пуск</button>
+          <button onclick="act('remove','${t.info_hash}')">Удалить</button>
+        </td></tr>`;
+    }).join('');
+  } catch (e) {
+    document.getElementById('session').textContent = 'демон недоступен';
+  }
+}
+
+function esc(s) { return String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function addTorrent() {
+  const uri = document.getElementById('uri').value.trim();
+  document.getElementById('err').textContent = '';
+  if (!uri) return;
+  try {
+    let payload = {};
+    if (uri.startsWith('magnet:') || /^[a-fA-F0-9]{40}$/.test(uri)) {
+      payload = { uri };
+    } else {
+      const b64 = await readTorrentFile(uri);
+      payload = { torrent_b64: b64 };
+    }
+    const r = await fetch('/api/add', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    const res = await r.json();
+    if (res.error) throw new Error(res.error);
+    document.getElementById('uri').value = '';
+    refresh();
+  } catch (e) { document.getElementById('err').textContent = 'Ошибка: ' + e.message; }
+}
+
+function readTorrentFile(path) {
+  // The browser cannot read arbitrary paths; the daemon accepts magnets.
+  // If a .torrent path is given we ask the user to paste a magnet instead.
+  return Promise.reject(new Error('перетащите .torrent в окно или используйте магнит'));
+}
+
+async function act(action, key) {
+  await fetch('/api/' + action, { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ key, delete_files: action === 'remove' ? confirm('Удалить и файлы?') : false }) });
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
