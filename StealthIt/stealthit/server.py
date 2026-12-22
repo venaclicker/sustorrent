@@ -4,10 +4,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+def _web_dir() -> str:
+    """Locate the web UI folder, including inside a PyInstaller bundle."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        for cand in (os.path.join(base, "stealthit", "web"), os.path.join(base, "web")):
+            if os.path.isdir(cand):
+                return cand
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+WEB_DIR = _web_dir()
 
 
 def _json_bytes(obj) -> bytes:
